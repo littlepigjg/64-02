@@ -332,6 +332,43 @@ export class MetadataIndex {
     return ver?.filePath || null;
   }
 
+  private resolveDependencyInfo(
+    depName: string,
+    depVersionConstraint: string,
+    reg: RegistryType
+  ): { version: string; dependencies?: Record<string, string>; existsInRegistry: boolean } {
+    const depPkg = this.db.packages.find(
+      (p) => p.name === depName && p.registry === reg
+    );
+
+    if (!depPkg) {
+      return {
+        version: depVersionConstraint.replace(/^[^0-9]*/, ''),
+        existsInRegistry: false,
+      };
+    }
+
+    const depVersions = this.db.versions
+      .filter((v) => v.packageId === depPkg.id)
+      .sort((a, b) => b.publishedAt - a.publishedAt);
+
+    const requestedVersion = depVersionConstraint.replace(/^[^0-9]*/, '');
+    const matchedVer = depVersions.find((v) => v.version === requestedVersion) || depVersions[0];
+
+    if (!matchedVer) {
+      return {
+        version: requestedVersion,
+        existsInRegistry: true,
+      };
+    }
+
+    return {
+      version: matchedVer.version,
+      dependencies: matchedVer.dependencies,
+      existsInRegistry: true,
+    };
+  }
+
   getDependencyTree(packageName: string, registry: RegistryType, version?: string, maxDepth: number = 5): DependencyNode | null {
     const pkg = this.db.packages.find(
       (p) => p.name === packageName && p.registry === registry
@@ -350,18 +387,22 @@ export class MetadataIndex {
     );
     if (!ver) return null;
 
-    const visited = new Set<string>();
+    const pathStack: string[] = [];
+    const pathSet = new Set<string>();
 
     const buildTree = (
       name: string,
-      ver: string,
+      verStr: string,
       reg: RegistryType,
       deps?: Record<string, string>,
       depth: number = 0
     ): DependencyNode => {
-      const key = `${reg}:${name}@${ver}`;
-      const isCyclic = visited.has(key);
-      visited.add(key);
+      const nodeKey = `${reg}:${name}@${verStr}`;
+
+      const isCyclic = pathSet.has(nodeKey);
+
+      pathStack.push(nodeKey);
+      pathSet.add(nodeKey);
 
       const childPkg = this.db.packages.find(
         (p) => p.name === name && p.registry === reg
@@ -370,31 +411,18 @@ export class MetadataIndex {
 
       let children: DependencyNode[] = [];
       if (!isCyclic && depth < maxDepth && deps && Object.keys(deps).length > 0) {
-        children = Object.entries(deps).map(([depName, depVersion]) => {
-          const depPkg = this.db.packages.find(
-            (p) => p.name === depName && p.registry === reg
-          );
-          let depVer = depVersion.replace(/^[^0-9]*/, '');
-          let depDeps: Record<string, string> | undefined;
-
-          if (depPkg) {
-            const depVersions = this.db.versions
-              .filter((v) => v.packageId === depPkg.id)
-              .sort((a, b) => b.publishedAt - a.publishedAt);
-            const matchedVer = depVersions.find((v) => v.version === depVer) || depVersions[0];
-            if (matchedVer) {
-              depVer = matchedVer.version;
-              depDeps = matchedVer.dependencies;
-            }
-          }
-
-          return buildTree(depName, depVer, reg, depDeps, depth + 1);
+        children = Object.entries(deps).map(([depName, depVersionConstraint]) => {
+          const resolved = this.resolveDependencyInfo(depName, depVersionConstraint, reg);
+          return buildTree(depName, resolved.version, reg, resolved.dependencies, depth + 1);
         });
       }
 
+      pathStack.pop();
+      pathSet.delete(nodeKey);
+
       return {
         name,
-        version: ver,
+        version: verStr,
         registry: reg,
         existsInRegistry,
         children,
