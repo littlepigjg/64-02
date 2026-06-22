@@ -3,7 +3,7 @@ import { config } from '../../config';
 import { getMetadataIndex } from '../metadata';
 import { getCacheStorage } from '../cache';
 import { parseNpmPackageName } from '../../utils';
-import type { RegistryType, PackageSource, PackageVersion } from '../../types';
+import type { RegistryType, PackageSource, PackageVersion, DependencyNode } from '../../types';
 import semver from 'semver';
 
 const router = Router();
@@ -50,6 +50,21 @@ router.get('/packages/:registry/:name', (req: Request, res: Response) => {
     return;
   }
   res.json(pkg);
+});
+
+router.get('/packages/:registry/:name/dependency-tree', (req: Request, res: Response) => {
+  const metadata = getMetadataIndex();
+  const registry = req.params.registry as string as RegistryType;
+  const name = decodeURIComponent(req.params.name as string);
+  const version = typeof req.query.version === 'string' ? req.query.version : undefined;
+  const maxDepth = parseInt(typeof req.query.maxDepth === 'string' ? req.query.maxDepth : '5', 10);
+
+  const tree = metadata.getDependencyTree(name, registry, version, Math.min(maxDepth, 10));
+  if (!tree) {
+    res.status(404).json({ error: 'Package not found' });
+    return;
+  }
+  res.json(tree);
 });
 
 router.delete('/packages/:registry/:name', (req: Request, res: Response) => {

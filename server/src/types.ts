@@ -25,6 +25,16 @@ export interface PackageVersion {
   sha1?: string;
   publishedAt: number;
   downloadCount: number;
+  dependencies?: Record<string, string>;
+}
+
+export interface DependencyNode {
+  name: string;
+  version: string;
+  registry: RegistryType;
+  existsInRegistry: boolean;
+  children: DependencyNode[];
+  isCyclic?: boolean;
 }
 
 export interface CacheStats {

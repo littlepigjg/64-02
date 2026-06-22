@@ -7,6 +7,7 @@ import type {
   HealthInfo,
   RegistryType,
   PackageSource,
+  DependencyNode,
 } from './types';
 
 const API_BASE = '/api';
@@ -47,6 +48,16 @@ export const api = {
 
   getPackage: (registry: RegistryType, name: string) =>
     request<PackageInfo>(`/packages/${registry}/${encodeURIComponent(name)}`),
+
+  getDependencyTree: (registry: RegistryType, name: string, version?: string, maxDepth?: number) => {
+    const qs = new URLSearchParams();
+    if (version) qs.set('version', version);
+    if (maxDepth !== undefined) qs.set('maxDepth', String(maxDepth));
+    const query = qs.toString();
+    return request<DependencyNode>(
+      `/packages/${registry}/${encodeURIComponent(name)}/dependency-tree${query ? `?${query}` : ''}`
+    );
+  },
 
   deletePackage: (registry: RegistryType, name: string) =>
     request<{ success: boolean; deleted: string }>(

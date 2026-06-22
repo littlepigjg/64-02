@@ -145,10 +145,11 @@ async function handleNpmMetadata(packageName: string, res: Response): Promise<vo
 
   for (const [version, verData] of versionEntries) {
     const dist = (verData as any).dist || {};
+    const dependencies = (verData as any).dependencies as Record<string, string> | undefined;
     const tarballUrl: string = dist.tarball || '';
     const filename = tarballUrl.split('/').pop() || `${sanitizePath(packageName)}-${version}.tgz`;
     const cachePath = cache.getNpmCachePath(packageName, version, filename);
-    metadata.addVersion(pkgId, version, 0, cachePath, dist.shasum);
+    metadata.addVersion(pkgId, version, 0, cachePath, dist.shasum, dependencies);
   }
 
   res.json(pkgData);

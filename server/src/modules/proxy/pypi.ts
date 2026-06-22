@@ -242,6 +242,37 @@ function serveLocalFile(
   cache.readStream(filePath).pipe(res);
 }
 
+function parsePypiDependencies(requiresDist: string[] | undefined): Record<string, string> {
+  if (!requiresDist || !Array.isArray(requiresDist)) return {};
+
+  const dependencies: Record<string, string> = {};
+  for (const req of requiresDist) {
+    const match = req.match(/^([^<>=!~;]+)([^;]*)/);
+    if (match) {
+      const name = match[1].trim();
+      let version = match[2].trim();
+      if (!version) version = '*';
+      dependencies[name] = version;
+    }
+  }
+  return dependencies;
+}
+
+async function fetchPypiDependencies(packageName: string, version: string): Promise<Record<string, string> | undefined> {
+  try {
+    const response = await makeRequest(`${config.pypi.upstream}/pypi/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}/json`, {
+      timeout: 5000,
+    });
+    if (response.statusCode === 200) {
+      const data = JSON.parse(response.body.toString());
+      return parsePypiDependencies(data.info?.requires_dist);
+    }
+  } catch {
+    // ignore errors, dependencies are optional
+  }
+  return undefined;
+}
+
 function serveAndCache(
   response: { statusCode: number; headers: Record<string, string>; body: Buffer },
   packageName: string,
@@ -255,7 +286,13 @@ function serveAndCache(
 
   cache.writeFile(cachePath, response.body);
   const pkgId = metadata.getOrCreatePackage(packageName, 'pypi', 'cache');
-  metadata.addVersion(pkgId, version, response.body.length, cachePath);
+
+  fetchPypiDependencies(packageName, version).then((dependencies) => {
+    metadata.addVersion(pkgId, version, response.body.length, cachePath, undefined, dependencies);
+  }).catch(() => {
+    metadata.addVersion(pkgId, version, response.body.length, cachePath);
+  });
+
   metadata.incrementVersionDownload(pkgId, version);
 
   res.setHeader('Content-Length', response.body.length.toString());
@@ -273,6 +310,40 @@ pypiRouter.get('/pypi/:package/json', async (req: Request, res: Response, next: 
     res.status(response.statusCode);
     res.setHeader('Content-Type', response.headers['content-type'] || 'application/json');
     res.send(response.body);
+
+    if (response.statusCode === 200) {
+      try {
+        const data = JSON.parse(response.body.toString());
+        const metadata = getMetadataIndex();
+        const version = data.info?.version;
+        const dependencies = parsePypiDependencies(data.info?.requires_dist);
+
+        if (version) {
+          const pkgId = metadata.getOrCreatePackage(packageName, 'pypi', 'cache');
+          metadata.upsertPackageInfo({
+            name: packageName,
+            registry: 'pypi',
+            description: data.info?.summary,
+            author: data.info?.author,
+            license: data.info?.license,
+            latestVersion: version,
+            source: 'cache',
+          });
+          const existing = metadata.getPackage(packageName, 'pypi');
+          const existingVer = existing?.versions.find(v => v.version === version);
+          metadata.addVersion(
+            pkgId,
+            version,
+            existingVer?.size || 0,
+            existingVer?.filePath || '',
+            undefined,
+            dependencies
+          );
+        }
+      } catch {
+        // ignore metadata storage errors
+      }
+    }
   } catch (err) {
     next(err);
   }

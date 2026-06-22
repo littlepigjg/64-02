@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { ensureDir, formatDate, getDirSize } from '../../utils';
 import { config } from '../../config';
-import type { PackageInfo, PackageVersion, CacheStats, StorageTrend, CachePolicy, RegistryType, PackageSource } from '../../types';
+import type { PackageInfo, PackageVersion, CacheStats, StorageTrend, CachePolicy, RegistryType, PackageSource, DependencyNode } from '../../types';
 
 interface DBPackage {
   id: number;
@@ -29,6 +29,7 @@ interface DBVersion {
   sha1?: string;
   publishedAt: number;
   downloadCount: number;
+  dependencies?: Record<string, string>;
 }
 
 interface DB {
@@ -154,7 +155,8 @@ export class MetadataIndex {
     version: string,
     size: number,
     filePath: string,
-    sha1?: string
+    sha1?: string,
+    dependencies?: Record<string, string>
   ): void {
     const now = Date.now();
     const existing = this.db.versions.find(
@@ -164,6 +166,7 @@ export class MetadataIndex {
       existing.size = size;
       existing.filePath = filePath;
       if (sha1) existing.sha1 = sha1;
+      if (dependencies) existing.dependencies = dependencies;
       existing.publishedAt = now;
     } else {
       const id = this.db.nextVersionId++;
@@ -176,6 +179,7 @@ export class MetadataIndex {
         sha1,
         publishedAt: now,
         downloadCount: 0,
+        dependencies,
       });
     }
     this.recalcPackageSize(packageId);
@@ -222,6 +226,7 @@ export class MetadataIndex {
         sha1: v.sha1,
         publishedAt: v.publishedAt,
         downloadCount: v.downloadCount,
+        dependencies: v.dependencies,
       }));
 
     return {
@@ -309,6 +314,7 @@ export class MetadataIndex {
         sha1: v.sha1,
         publishedAt: v.publishedAt,
         downloadCount: v.downloadCount,
+        dependencies: v.dependencies,
       })),
     }));
 
@@ -324,6 +330,79 @@ export class MetadataIndex {
       (v) => v.packageId === pkg.id && v.version === version
     );
     return ver?.filePath || null;
+  }
+
+  getDependencyTree(packageName: string, registry: RegistryType, version?: string, maxDepth: number = 5): DependencyNode | null {
+    const pkg = this.db.packages.find(
+      (p) => p.name === packageName && p.registry === registry
+    );
+    if (!pkg) return null;
+
+    let targetVersion = version;
+    if (!targetVersion) {
+      const sortedVersions = [...this.db.versions.filter((v) => v.packageId === pkg.id)]
+        .sort((a, b) => b.publishedAt - a.publishedAt);
+      targetVersion = sortedVersions[0]?.version || '';
+    }
+
+    const ver = this.db.versions.find(
+      (v) => v.packageId === pkg.id && v.version === targetVersion
+    );
+    if (!ver) return null;
+
+    const visited = new Set<string>();
+
+    const buildTree = (
+      name: string,
+      ver: string,
+      reg: RegistryType,
+      deps?: Record<string, string>,
+      depth: number = 0
+    ): DependencyNode => {
+      const key = `${reg}:${name}@${ver}`;
+      const isCyclic = visited.has(key);
+      visited.add(key);
+
+      const childPkg = this.db.packages.find(
+        (p) => p.name === name && p.registry === reg
+      );
+      const existsInRegistry = !!childPkg;
+
+      let children: DependencyNode[] = [];
+      if (!isCyclic && depth < maxDepth && deps && Object.keys(deps).length > 0) {
+        children = Object.entries(deps).map(([depName, depVersion]) => {
+          const depPkg = this.db.packages.find(
+            (p) => p.name === depName && p.registry === reg
+          );
+          let depVer = depVersion.replace(/^[^0-9]*/, '');
+          let depDeps: Record<string, string> | undefined;
+
+          if (depPkg) {
+            const depVersions = this.db.versions
+              .filter((v) => v.packageId === depPkg.id)
+              .sort((a, b) => b.publishedAt - a.publishedAt);
+            const matchedVer = depVersions.find((v) => v.version === depVer) || depVersions[0];
+            if (matchedVer) {
+              depVer = matchedVer.version;
+              depDeps = matchedVer.dependencies;
+            }
+          }
+
+          return buildTree(depName, depVer, reg, depDeps, depth + 1);
+        });
+      }
+
+      return {
+        name,
+        version: ver,
+        registry: reg,
+        existsInRegistry,
+        children,
+        isCyclic,
+      };
+    };
+
+    return buildTree(packageName, targetVersion, registry, ver.dependencies, 0);
   }
 
   deletePackage(name: string, registry: RegistryType): boolean {

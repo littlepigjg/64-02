@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,10 +11,17 @@ import {
   FileText,
   Loader2,
   AlertTriangle,
+  GitBranch,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle,
+  RefreshCcw,
+  Package,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PackageInfo, RegistryType } from '../types';
+import type { PackageInfo, RegistryType, DependencyNode } from '../types';
 import { formatSize, formatDate, formatRelativeTime } from '../utils';
+import DependencyTree from '../components/DependencyTree';
 
 export default function PackageDetail() {
   const params = useParams<{ registry: RegistryType; name: string }>();
@@ -22,6 +29,11 @@ export default function PackageDetail() {
   const [pkg, setPkg] = useState<PackageInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [dependencyTree, setDependencyTree] = useState<DependencyNode | null>(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<string | undefined>(undefined);
+  const [maxDepth, setMaxDepth] = useState(5);
 
   const loadPkg = async () => {
     setLoading(true);
@@ -29,6 +41,7 @@ export default function PackageDetail() {
     try {
       const data = await api.getPackage(params.registry!, decodeURIComponent(params.name!));
       setPkg(data);
+      setSelectedVersion(data.latestVersion);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -36,9 +49,34 @@ export default function PackageDetail() {
     }
   };
 
+  const loadDependencyTree = useCallback(async () => {
+    if (!pkg) return;
+    setTreeLoading(true);
+    setTreeError(null);
+    try {
+      const data = await api.getDependencyTree(
+        params.registry!,
+        decodeURIComponent(params.name!),
+        selectedVersion,
+        maxDepth
+      );
+      setDependencyTree(data);
+    } catch (e: any) {
+      setTreeError(e.message);
+    } finally {
+      setTreeLoading(false);
+    }
+  }, [pkg, params.registry, params.name, selectedVersion, maxDepth]);
+
   useEffect(() => {
     loadPkg();
   }, [params.registry, params.name]);
+
+  useEffect(() => {
+    if (pkg) {
+      loadDependencyTree();
+    }
+  }, [pkg, selectedVersion, maxDepth, loadDependencyTree]);
 
   const handleDeleteVersion = async (version: string) => {
     if (!confirm(`确认删除版本 ${pkg?.name}@${version}？`)) return;
@@ -212,6 +250,124 @@ export default function PackageDetail() {
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="card p-6">
+        <div className="flex items-center justify-between mb-4 flex-wrap gap-4">
+          <div className="flex items-center gap-3">
+            <GitBranch className="text-indigo-600" size={20} />
+            <h2 className="text-lg font-semibold text-slate-800">依赖关系</h2>
+          </div>
+
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-slate-500">版本:</label>
+              <select
+                value={selectedVersion || ''}
+                onChange={(e) => setSelectedVersion(e.target.value || undefined)}
+                className="input text-sm py-1.5 px-3"
+              >
+                {pkg.versions.map((ver) => (
+                  <option key={ver.version} value={ver.version}>
+                    v{ver.version}
+                    {ver.version === pkg.latestVersion && ' (最新)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-slate-500">深度:</label>
+              <select
+                value={maxDepth}
+                onChange={(e) => setMaxDepth(parseInt(e.target.value, 10))}
+                className="input text-sm py-1.5 px-3"
+              >
+                {[1, 2, 3, 5, 10].map((d) => (
+                  <option key={d} value={d}>
+                    {d} 层
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={loadDependencyTree}
+              disabled={treeLoading}
+              className="btn btn-secondary text-sm py-1.5 px-3"
+            >
+              <RefreshCw size={14} className={treeLoading ? 'animate-spin' : ''} />
+              刷新
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-6 mb-4 p-3 bg-slate-50 rounded-lg text-sm">
+          <div className="flex items-center gap-2">
+            <CheckCircle size={14} className="text-emerald-500" />
+            <span className="text-slate-600">本地存在</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <AlertCircle size={14} className="text-slate-400" />
+            <span className="text-slate-600">本地不存在</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <RefreshCcw size={14} className="text-amber-500" />
+            <span className="text-slate-600">循环依赖</span>
+          </div>
+        </div>
+
+        <div className="relative border border-slate-200 rounded-lg bg-gradient-to-b from-slate-50 to-white min-h-[500px] overflow-auto">
+          {treeLoading && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/80 z-10">
+              <div className="flex flex-col items-center gap-2">
+                <Loader2 className="animate-spin text-indigo-600" size={32} />
+                <span className="text-sm text-slate-500">正在加载依赖树...</span>
+              </div>
+            </div>
+          )}
+
+          {treeError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/80 z-10">
+              <div className="flex flex-col items-center gap-2 text-center px-8">
+                <AlertTriangle size={40} className="text-amber-500" />
+                <p className="text-slate-700 font-medium">加载依赖树失败</p>
+                <p className="text-sm text-slate-500">{treeError}</p>
+                <button
+                  onClick={loadDependencyTree}
+                  className="btn btn-secondary mt-2"
+                >
+                  <RefreshCw size={14} />
+                  重试
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!treeLoading && !treeError && dependencyTree && (
+            <>
+              {dependencyTree.children.length === 0 ? (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <div className="flex flex-col items-center gap-2 text-center">
+                    <Package size={48} className="text-slate-300" />
+                    <p className="text-slate-500">该包没有任何依赖</p>
+                  </div>
+                </div>
+              ) : (
+                <DependencyTree data={dependencyTree} />
+              )}
+            </>
+          )}
+        </div>
+
+        {!treeLoading && !treeError && dependencyTree && dependencyTree.children.length > 0 && (
+          <div className="mt-4 text-xs text-slate-500">
+            <p>
+              💡 提示：点击节点可跳转到对应包的详情页（仅本地存在的包可跳转）。
+              点击节点左侧的箭头可展开/收起子节点。
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
